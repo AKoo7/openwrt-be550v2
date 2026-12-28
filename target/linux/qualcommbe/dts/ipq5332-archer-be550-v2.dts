@@ -2,9 +2,14 @@
 /*
  * TP-Link Archer BE550 v2 (also sold as Archer BE9300 v2)
  *
- * Qualcomm IPQ5332 (AP-MI01.6 reference design), 512 MiB DDR4, 128 MiB
+ * Qualcomm IPQ5332 (AP-MI01.6 reference design), 1 GiB DDR4, 128 MiB
  * SPI-NAND, RTL8372N 4x 2.5G switch on a 10GBASE-R link, RTL8221B 2.5G
  * WAN PHY, IPQ5332 2.4 GHz radio and one dual-MAC QCN9224 (5 + 6 GHz).
+ *
+ * Memory: stock 1.3.3 DTS declares 512 MiB, but the board has a 1 GiB
+ * DDR4 part; TP-Link's U-Boot fills the memory@40000000 node from SMEM
+ * (verified on hardware: 1 GiB / MemTotal 884984 kB). No static memory
+ * node is added here so the U-Boot fixup remains authoritative.
  *
  * Values in this file come from the stock 1.3.3 device tree
  * (FIT config "config@BE550_2_0_0") and the stock qca-ssdk RTL8372
@@ -231,11 +236,24 @@
 	mdio_clk_fixup;
 
 	/*
-	 * Stock lists two PHY reset GPIOs (30 and 39) without saying which
-	 * chip each one resets. Both chips come out of TP-Link's U-Boot
-	 * already running, so neither GPIO is driven here: a wrong guess
-	 * would hold the switch or the PHY in reset.
+	 * Stock lists two PHY reset GPIOs (30 and 39, both GPIO_ACTIVE_HIGH
+	 * in the stock DTB). Stock rtl8221b_init names GPIO 39 for the WAN
+	 * RTL8221B, leaving GPIO 30 for the RTL8372N switch. TP-Link U-Boot
+	 * leaves both lines driven high and both chips running, so the
+	 * physical reset state is low: a low pulse resets the chip.
+	 *
+	 * GPIO 39 sits on the MDIO bus node (mainline mdio.yaml reset-gpios)
+	 * so the MDIO core asserts reset, waits reset-delay-us, deasserts it
+	 * and waits reset-post-delay-us *before* scanning the bus. A
+	 * reset-gpios on the PHY child alone is applied too late for the
+	 * c45 ID scan: on a normal NAND boot U-Boot has not initialized the
+	 * PHY, so the scan reports address 7 missing and qcom_ppe probe
+	 * cannot attach to it. GPIO_ACTIVE_LOW makes logical assert drive
+	 * the line physically low.
 	 */
+	reset-gpios = <&tlmm 39 GPIO_ACTIVE_LOW>;
+	reset-delay-us = <10000>;
+	reset-post-delay-us = <100000>;
 
 	/* RTL8221B 2.5G WAN PHY, stock port_phyinfo port 1 / dp2 */
 	wan_phy: ethernet-phy@7 {
@@ -259,11 +277,25 @@
 		#size-cells = <0>;
 		reg = <29>;
 		rtl837x,sds0mode = "10g-kr";
+		/*
+		 * Switch reset on GPIO 30. Physical low = reset; the driver's
+		 * rtl837x_hw_reset() drives high (run) -> low 100 ms (reset)
+		 * -> high (run) when the pin is GPIO_ACTIVE_HIGH, and
+		 * rtl8372n_hw_init() then re-programs the switch from scratch.
+		 * Do not invert this polarity or the switch is left in reset.
+		 */
+		reset-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
 		gpio-controller;
 		#gpio-cells = <2>;
 
-		sds0-rx-swap;
-		sds1-rx-swap;
+		/*
+		 * No SerDes PN swap on this board: with the sds0-rx-swap bits
+		 * set (as the stock 1.3.3 init dump suggested), RX from the
+		 * switch to the SoC worked but CPU->switch TX was dead (ARP
+		 * requests arrived, no reply ever left). Verified on hardware
+		 * 2026-12-27: leaving the SerDes swap bits clear makes the LAN
+		 * bidirectional. The UTP PHY settings below stay as stock.
+		 */
 		phy-mdi-reverse;
 		phy-tx-polarity-swap;
 
@@ -545,6 +577,8 @@
 	/* stock: qcom,bootargs_smem = <0x1fb>, qcom,bootargs_version = <2> */
 	qcom,bootargs_smem = <507>;
 	qcom,bootargs_version = <2>;
+	/* stock: qcom,heartbeat_smem = <0x1fc> (508), allocated in q6-mpd */
+	qcom,heartbeat_smem = <508>;
 	upd-firmware-names = "ath12k/IPQ5332/hw1.0/q6_fw1.mdt";
 	status = "okay";
 };
