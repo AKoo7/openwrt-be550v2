@@ -1,0 +1,10 @@
+#!/bin/sh
+# Archer BE550 v2 front LED toggle button (KEY_LIGHTS_TOGGLE, stock
+# "ledswitch" button).  Toggles GENERAL.user_enable and asks the LED
+# daemon to re-apply the display state (night mode is still honoured).
+
+[ "${ACTION}" = "pressed" ] || exit 0
+
+/usr/sbin/be550v2-led toggle 2>/dev/null
+
+return 0

@@ -1,0 +1,97 @@
+# Archer BE550 v2 front LED display events.
+# Event table from the stock TP-Link default-config "led_combination"
+# section.  Lower priority values take precedence; mutex lists clear
+# conflicting active events; dur is in milliseconds; keep=0 means the
+# event only clears mutex events and is not displayed; cmd is the
+# single-byte LED MCU command; rgb_cmd=1 refreshes the RGB effect from
+# led_settings.settings.
+
+config event 'INTERNET_DOWN'
+	option priority '57'
+	option cmd '163'
+	list mutex 'INTERNET_UP'
+	list mutex 'WAN_DOWN'
+
+config event 'WAN_DOWN'
+	option priority '57'
+	option cmd '163'
+	list mutex 'INTERNET_UP'
+	list mutex 'INTERNET_DOWN'
+
+config event 'INTERNET_UP'
+	option priority '59'
+	option cmd '162'
+	list mutex 'INTERNET_DOWN'
+	list mutex 'WAN_DOWN'
+	list mutex 'INTERNET_WIFI_DOWN'
+
+config event 'WIFI_DOWN'
+	option priority '58'
+	option cmd '165'
+	list mutex 'WIFI_UP'
+
+config event 'WIFI_UP'
+	option priority '60'
+	list mutex 'WIFI_DOWN'
+	list mutex 'INTERNET_WIFI_DOWN'
+
+config event 'INTERNET_WIFI_DOWN'
+	option priority '56'
+	option cmd '164'
+
+config event 'UPGRADE'
+	option priority '1'
+	option cmd '166'
+	list mutex 'WPS_INPROGRESS'
+	list mutex 'RESET'
+
+config event 'WPS_INPROGRESS'
+	option priority '10'
+	option cmd '168'
+	option dur '120000'
+
+config event 'RESET'
+	option priority '1'
+	option cmd '167'
+	list mutex 'UPGRADE'
+	list mutex 'WPS_INPROGRESS'
+
+config event 'REBOOT'
+	option priority '1'
+	option cmd '161'
+	list mutex 'UPGRADE'
+	list mutex 'WPS_INPROGRESS'
+
+config event 'INIT_END'
+	option keep '0'
+	list mutex 'REBOOT'
+
+config event 'UPGRADE_FAILED'
+	option keep '0'
+	list mutex 'UPGRADE'
+
+config event 'WPS_END'
+	option keep '0'
+	list mutex 'WPS_INPROGRESS'
+
+config event 'FACTORY_TEST_BEGIN'
+	option priority '0'
+	option cmd '165'
+
+config event 'FACTORY_BLINDTEST_BEGIN'
+	option priority '0'
+	option cmd '168'
+
+config event 'FACTORY_TEST_END'
+	option keep '0'
+	list mutex 'FACTORY_TEST_BEGIN'
+	list mutex 'FACTORY_BLINDTEST_BEGIN'
+
+config event 'GENERAL_ON'
+	option priority '1'
+	option keep '0'
+	list mutex 'GENERAL_OFF'
+
+config event 'GENERAL_OFF'
+	option priority '1'
+	option cmd '160'

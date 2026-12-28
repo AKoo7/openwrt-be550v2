@@ -1,0 +1,18 @@
+# Archer BE550 v2 front LED display user settings.
+# The option names match the stock TP-Link led_settings UCI package so
+# scripts and the stock RGB effect/refresh interface keep working.
+
+config event 'GENERAL'
+	option enable 'on'
+	option user_enable 'on'
+
+config event 'NIGHT'
+	option enable 'off'
+	option time_start '23:00'
+	option time_end '07:00'
+
+config settings 'settings'
+	option mode 'none'
+	option color1 '#ffffff'
+	option color2 '#000000'
+	option speed '1'

@@ -1,9 +1,10 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: GPL-2.0-only
-# Archer BE550 v2: front LED status, with the stock event codes.
+# Archer BE550 v2: front LED display boot/shutdown sequencing.
+# The event/state machine itself runs in be550v2-ledd (early boot).
 
 START=99
-STOP=10
+STOP=11
 
 is_board() {
 	. /lib/functions.sh
@@ -14,15 +15,19 @@ boot() {
 	is_board || return 0
 	. /lib/functions/network.sh
 	if network_flush_cache && network_is_up wan; then
-		/usr/sbin/be550v2-led status internet-up 2>/dev/null
+		/usr/sbin/be550v2-led send INTERNET_UP 2>/dev/null
 	else
-		/usr/sbin/be550v2-led status internet-down 2>/dev/null
+		/usr/sbin/be550v2-led send INTERNET_DOWN 2>/dev/null
 	fi
+	# Re-evaluate GENERAL/NIGHT and clear the initial REBOOT animation.
+	/usr/sbin/be550v2-led send LED_REFRESH 2>/dev/null
+	/usr/sbin/be550v2-led send INIT_END 2>/dev/null
 	return 0
 }
 
 shutdown() {
 	is_board || return 0
-	/usr/sbin/be550v2-led status reboot 2>/dev/null
+	# Direct REBOOT byte: works even after/without the daemon.
+	/usr/sbin/be550v2-led event 161 2>/dev/null
 	return 0
 }
