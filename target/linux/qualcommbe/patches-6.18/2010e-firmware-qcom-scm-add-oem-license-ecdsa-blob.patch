@@ -1,0 +1,90 @@
+From: JiaY-shi <shi05275@163.com>
+Date: Tue, 28 Dec 2026 00:40:00 +0530
+Subject: [PATCH] firmware: qcom_scm: add QWES ECDSA blob request for OEM license
+
+Add the QTI SCM call used by the OEM license manager to retrieve the
+ECDSA blob from TME-L using the NONCE read from the QCN9224 boot endpoint.
+The QCN9224 SBL requires the ECDSA + SSLM license metadata address to be
+programmed into PCIE_LOCAL_REG_RSV1 before the AMSS download.
+
+Signed-off-by: JiaY-shi <shi05275@163.com>
+---
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -807,6 +807,64 @@
+ }
+ EXPORT_SYMBOL_GPL(qcom_scm_pas_supported);
+ 
++/**
++ * qti_scm_get_ecdsa_blob() - get the OEM license ECDSA blob from TME-L
++ * @svc_id: SCM service id (QWES)
++ * @cmd_id: SCM command id (ECDSA blob request)
++ * @nonce_buf: DMA address of the endpoint nonce
++ * @nonce_buf_len: nonce size in bytes
++ * @ecdsa_buf: DMA address of the ECDSA output buffer
++ * @ecdsa_buf_len: ECDSA output buffer size in bytes
++ * @ecdsa_consumed_len: output, number of bytes consumed by TME-L
++ *
++ * Return: 0 on success, negative errno on failure.
++ */
++int qti_scm_get_ecdsa_blob(u32 svc_id, u32 cmd_id, dma_addr_t nonce_buf,
++			   u32 nonce_buf_len, dma_addr_t ecdsa_buf,
++			   u32 ecdsa_buf_len, u32 *ecdsa_consumed_len)
++{
++	struct qcom_scm_desc desc = {
++		.svc = svc_id,
++		.cmd = cmd_id,
++		.owner = ARM_SMCCC_OWNER_SIP,
++		.arginfo = QCOM_SCM_ARGS(5, QCOM_SCM_VAL, QCOM_SCM_VAL,
++					 QCOM_SCM_VAL, QCOM_SCM_VAL,
++					 QCOM_SCM_RW),
++	};
++	struct qcom_scm_res res;
++	dma_addr_t dma_consumed;
++	u32 *consumed;
++	int ret;
++
++	if (!__scm)
++		return -ENODEV;
++
++	/*
++	 * The consumed length is read back by the secure world, so it needs a
++	 * DMA-able buffer. Kernel stacks are vmalloc backed on arm64 and are
++	 * rejected by dma_map_single().
++	 */
++	consumed = dma_alloc_coherent(__scm->dev, sizeof(*consumed),
++				      &dma_consumed, GFP_KERNEL);
++	if (!consumed)
++		return -ENOMEM;
++	*consumed = 0;
++
++	desc.args[0] = nonce_buf;
++	desc.args[1] = nonce_buf_len;
++	desc.args[2] = ecdsa_buf;
++	desc.args[3] = ecdsa_buf_len;
++	desc.args[4] = dma_consumed;
++
++	ret = qcom_scm_call(__scm->dev, &desc, &res);
++	if (!ret)
++		*ecdsa_consumed_len = *consumed;
++	dma_free_coherent(__scm->dev, sizeof(*consumed), consumed, dma_consumed);
++
++	return ret ? : res.result[0];
++}
++EXPORT_SYMBOL_GPL(qti_scm_get_ecdsa_blob);
++
+ static int __qcom_scm_pas_mss_reset(struct device *dev, bool reset)
+ {
+ 	struct qcom_scm_desc desc = {
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -79,6 +79,9 @@
+ int qcom_scm_pas_auth_and_reset(u32 peripheral);
+ int qcom_scm_pas_shutdown(u32 peripheral);
+ bool qcom_scm_pas_supported(u32 peripheral);
++int qti_scm_get_ecdsa_blob(u32 svc_id, u32 cmd_id, dma_addr_t nonce_buf,
++			   u32 nonce_buf_len, dma_addr_t ecdsa_buf,
++			   u32 ecdsa_buf_len, u32 *ecdsa_consumed_len);
+ 
+ int qcom_scm_io_readl(phys_addr_t addr, unsigned int *val);
+ int qcom_scm_io_writel(phys_addr_t addr, unsigned int val);

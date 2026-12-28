@@ -1,0 +1,57 @@
+From: JiaY-shi <shi05275@163.com>
+Date: Tue, 28 Dec 2026 01:50:00 +0530
+Subject: [PATCH] remoteproc: qcom: wcss: allocate Q6 heartbeat SMEM item
+
+The stock qcom-q6-mpd driver reads qcom,heartbeat_smem (SMEM item 508
+on IPQ5332), allocates it with qcom_smem_alloc() and maps it. The
+stock WLAN.WBE.1.4 RootPD/UserPD firmware may use this SMEM item for
+its heartbeat; provide the same allocation in the secure WCSS driver.
+
+Signed-off-by: JiaY-shi <shi05275@163.com>
+---
+--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+@@ -331,12 +331,43 @@
+ 	return ret;
+ }
+ 
++static void wcss_sec_setup_heartbeat_smem(struct device *dev)
++{
++	size_t smem_size;
++	void *smem;
++	u32 smem_id;
++	int ret;
++
++	if (of_property_read_u32(dev->of_node, "qcom,heartbeat_smem",
++				 &smem_id))
++		return;
++
++	ret = qcom_smem_alloc(WCSS_SMEM_HOST, smem_id,
++			      WCSS_BOOTARGS_SMEM_SIZE);
++	if (ret && ret != -EEXIST) {
++		dev_err(dev, "failed to allocate heartbeat smem %u: %d\n",
++			smem_id, ret);
++		return;
++	}
++
++	smem = qcom_smem_get(WCSS_SMEM_HOST, smem_id, &smem_size);
++	if (IS_ERR(smem)) {
++		dev_err(dev, "failed to get heartbeat smem %u: %ld\n",
++			smem_id, PTR_ERR(smem));
++		return;
++	}
++
++	dev_info(dev, "heartbeat smem id %u size %zu\n", smem_id, smem_size);
++}
++
+ static int wcss_sec_load(struct rproc *rproc, const struct firmware *fw)
+ {
+ 	struct wcss_sec *wcss = rproc->priv;
+ 	struct device *dev = wcss->dev;
+ 	int ret;
+ 
++	wcss_sec_setup_heartbeat_smem(dev);
++
+ 	ret = wcss_sec_prepare_userpd_bootargs(rproc);
+ 	if (ret) {
+ 		dev_err(dev, "failed to prepare UserPD bootargs: %d\n", ret);

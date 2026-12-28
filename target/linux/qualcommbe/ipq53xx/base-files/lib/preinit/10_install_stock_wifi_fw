@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Archer BE550 v2: make the stock TP-Link Wi-Fi firmware active before
+# kmodloader probes ath12k. On this unit the IPQ5332 Q6 and QCN9224 chips
+# reject the upstream ath12k firmware, and the boot fails (-22 rootPD);
+# installing the stock images must happen before the driver binds.
+#
+# Uses the same helper as be550v2-stock-wifi-fw; its "save" path copies the
+# stock firmware from the other NAND slot into /etc/be550v2 and "install"
+# puts it in /lib/firmware for ath12k. On tests where the that is not
+# wanted, set the file /etc/do-not-install-stock-wifi-fw or run
+# be550v2-stock-wifi-fw remove.
+
+preinit_install_stock_wifi_fw() {
+	local PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+	. /lib/functions.sh
+	case "$(board_name)" in
+	tplink,archer-be550-v2|\
+	tplink,archer-be9300-v2)
+		;;
+	*)
+		return
+		;;
+	esac
+
+	[ -e /etc/do-not-install-stock-wifi-fw ] && return
+	[ -e /lib/firmware/ath12k/IPQ5332/hw1.0/.stock ] && return
+	# On a squashfs+overlay NAND boot / is read-only until mount_root()
+	# pivots to overlayfs; wait for the preinit_mount_root hook.
+	grep -qE '^[^ ]+ / [^ ]+ ro([, ]|$)' /proc/mounts && return 0
+
+	/usr/sbin/be550v2-stock-wifi-fw install all \
+		>/tmp/stock-wifi-fw-install.log 2>&1
+}
+
+# Squashfs+overlay NAND boot: run right after mount_root() pivots to the
+# writable overlayfs, still before procd loads ath12k. Must be a separate
+# function name: boot_run_hook() only calls a given hook function once per
+# boot, so sharing the preinit_main function would skip this second call.
+preinit_mount_root_install_stock_wifi_fw() {
+	preinit_install_stock_wifi_fw
+}
+
+boot_hook_add preinit_main preinit_install_stock_wifi_fw
+boot_hook_add preinit_mount_root preinit_mount_root_install_stock_wifi_fw

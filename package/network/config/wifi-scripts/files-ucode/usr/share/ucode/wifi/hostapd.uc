@@ -67,11 +67,20 @@ function device_log_append(config) {
 
 /* setup country code */
 function device_country_code(config) {
-	let status = global.ubus.call('network.wireless', 'status');
-	for (let name, radio in status) {
-		if (!radio.config.country)
-			continue;
-		config.country_code = radio.config.country;
+	/* Only fall back to this radio's country. Taking the country of any
+	 * radio in the status table lets the default 6 GHz "00" override
+	 * country-less 2.4/5 GHz radios sharing the same wiphy. */
+	if (!exists(config, 'country_code')) {
+		let status = global.ubus.call('network.wireless', 'status');
+		for (let name, radio in status) {
+			if (config.radio != null && radio.config.radio != null &&
+			    +radio.config.radio != +config.radio)
+				continue;
+			if (!radio.config.country)
+				continue;
+			config.country_code = radio.config.country;
+			break;
+		}
 	}
 
 	if (!exists(config, 'country_code'))

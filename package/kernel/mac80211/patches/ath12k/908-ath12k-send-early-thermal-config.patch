@@ -1,0 +1,109 @@
+From: JiaY-shi <shi05275@163.com>
+Date: Tue, 28 Dec 2026 03:00:00 +0530
+Subject: [PATCH] wifi: ath12k: send default thermal config early
+
+The stock IPQ5332 Q6 userPD firmware 1.4 starts its thermal throttling
+stats timer after WMI init. The firmware WMI_THERM_THROT_STATS_EVENT
+generator dereferences the level stats array without a NULL check, and
+that array is only allocated when the host sends
+WMI_THERM_THROT_SET_CONF_CMDID.
+
+Mainline only sends this command from ieee80211 start (mac80211 open),
+which is too late for the Q6: it crashes about 1.1 s after core start,
+before the group is fully up and before any interface exists. Send the
+default mitigation levels right after ath12k_core_start() for every
+radio, matching what the vendor driver does during firmware init.
+
+Signed-off-by: JiaY-shi <shi05275@163.com>
+---
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -1388,6 +1388,77 @@
+ 	}
+ }
+ 
++
++/* Default thermal mitigation levels, same values as thermal.c. */
++static const struct ath12k_wmi_tt_level_config_param
++ath12k_early_tt_level_configs[ATH12K_TT_CFG_IDX_MAX][ENHANCED_THERMAL_LEVELS] = {
++	[ATH12K_TT_CFG_IDX_IPA] = {
++		[0] = { .tmplwm = -100, .tmphwm = 115, .dcoffpercent = 0,
++			.pout_reduction_db = 0 },
++		[1] = { .tmplwm = 110, .tmphwm = 120, .dcoffpercent = 0,
++			.pout_reduction_db = 12 },
++		[2] = { .tmplwm = 115, .tmphwm = 125, .dcoffpercent = 50,
++			.pout_reduction_db = 12 },
++		[3] = { .tmplwm = 120, .tmphwm = 130, .dcoffpercent = 90,
++			.pout_reduction_db = 12 },
++		[4] = { .tmplwm = 125, .tmphwm = 130, .dcoffpercent = 100,
++			.pout_reduction_db = 12 },
++	},
++	[ATH12K_TT_CFG_IDX_XFEM] = {
++		[0] = { .tmplwm = -100, .tmphwm = 105, .dcoffpercent = 0,
++			.pout_reduction_db = 0 },
++		[1] = { .tmplwm = 100, .tmphwm = 110, .dcoffpercent = 0,
++			.pout_reduction_db = 0 },
++		[2] = { .tmplwm = 105, .tmphwm = 115, .dcoffpercent = 50,
++			.pout_reduction_db = 0 },
++		[3] = { .tmplwm = 110, .tmphwm = 120, .dcoffpercent = 90,
++			.pout_reduction_db = 0 },
++		[4] = { .tmplwm = 115, .tmphwm = 120, .dcoffpercent = 100,
++			.pout_reduction_db = 0 },
++	},
++};
++
++static int ath12k_core_send_early_thermal_config(struct ath12k_base *ab)
++{
++	struct ath12k_wmi_thermal_mitigation_arg param = {};
++	enum ath12k_thermal_cfg_idx cfg_idx;
++	struct ath12k_pdev pdev = {};
++	struct ath12k *ar;
++	int i, ret = 0;
++
++	cfg_idx = test_bit(WMI_TLV_SERVICE_IS_TARGET_IPA,
++			   ab->wmi_ab.svc_map) ?
++		  ATH12K_TT_CFG_IDX_IPA : ATH12K_TT_CFG_IDX_XFEM;
++	param.levelconf = &ath12k_early_tt_level_configs[cfg_idx][0];
++	param.num_levels = test_bit(WMI_TLV_SERVICE_THERM_THROT_5_LEVELS,
++				    ab->wmi_ab.svc_map) ?
++			   ENHANCED_THERMAL_LEVELS : THERMAL_LEVELS;
++
++	ar = kzalloc(sizeof(*ar), GFP_KERNEL);
++	if (!ar)
++		return -ENOMEM;
++
++	ar->ab = ab;
++	ar->pdev = &pdev;
++
++	for (i = 0; i < ab->num_radios && i < ab->htc.wmi_ep_count; i++) {
++		ath12k_wmi_pdev_attach(ab, i);
++		pdev.pdev_id = ab->pdevs[i].pdev_id;
++		ar->wmi = &ab->wmi_ab.wmi[i];
++		ar->cfg_tx_chainmask = ab->pdevs[i].cap.tx_chain_mask;
++		ret = ath12k_wmi_send_thermal_mitigation_cmd(ar, &param);
++		ath12k_dbg(ab, ATH12K_DBG_BOOT,
++			   "early thermal config idx %d pdev_id %u chain 0x%x levels %d ret %d\n",
++			    i, pdev.pdev_id, ar->cfg_tx_chainmask,
++			    param.num_levels, ret);
++		if (ret)
++			break;
++	}
++
++	kfree(ar);
++	return ret;
++}
++
+ int ath12k_core_qmi_firmware_ready(struct ath12k_base *ab)
+ {
+ 	struct ath12k_hw_group *ag = ath12k_ab_to_ag(ab);
+@@ -1427,6 +1498,10 @@
+ 
+ 	mutex_unlock(&ab->core_lock);
+ 
++	ret = ath12k_core_send_early_thermal_config(ab);
++	if (ret)
++		ath12k_warn(ab, "early thermal config failed: %d\n", ret);
++
+ 	if (ath12k_core_hw_group_start_ready(ag)) {
+ 		ret = ath12k_core_hw_group_start(ag);
+ 		if (ret) {

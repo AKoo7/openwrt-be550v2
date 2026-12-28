@@ -1,0 +1,164 @@
+From: JiaY-shi <shi05275@163.com>
+Date: Tue, 28 Dec 2026 00:00:00 +0530
+Subject: [PATCH] remoteproc: qcom: wcss: pass OEM license in bootargs
+
+The stock IPQ5332 Q6 RootPD expects the OEM Signed license file
+(license.pfm) in the SMEM bootargs table as a type 0x3 TLV entry. The
+entry carries the license type, the bus address of the SSLD container
+("SSLD" magic, u32 file size, file data padded to 4 bytes) and the
+container size. Without it the RootPD accepts the stock TP-Link signed
+UserPD firmware and boots, but its userPD spawn path crashes with
+"err_smem_ver.2.1".
+
+Build the same SSLD container from the stock IPQ5332/license.pfm once
+and append the license TLV after the UserPD entries.
+
+Signed-off-by: JiaY-shi <shi05275@163.com>
+---
+--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+  */
+ #include <linux/clk.h>
++#include <linux/dma-mapping.h>
+ #include <linux/elf.h>
+ #include <linux/firmware.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
+@@ -27,6 +28,12 @@
+ #define WCSS_USERPD_FIRST_PID		2
+ #define WCSS_USERPD_MAX			16
+
++#define WCSS_LICENSE_BOOTARGS_TYPE	3
++#define WCSS_LICENSE_FILE		"ath12k/IPQ5332/hw1.0/license.pfm"
++#define WCSS_LICENSE_BUF_MAX		(512 * 1024)
++#define WCSS_LICENSE_MAGIC		"SSLD"
++#define WCSS_LICENSE_HEADER_SIZE	8
++
+ #define WCSS_PAS_ID			0x6
+ #define MPD_WCSS_PAS_ID			0xd
+
+@@ -67,6 +74,16 @@
+ 	__le32 data_size;
+ } __packed;
+
++struct wcss_license_bootargs {
++	struct wcss_bootargs_tlv header;
++	u8 license_type;
++	__le32 addr;
++	__le32 size;
++} __packed;
++
++static void *wcss_license_buf;
++static dma_addr_t wcss_license_dma;
++
+ static int wcss_sec_start(struct rproc *rproc)
+ {
+ 	struct wcss_sec *wcss = rproc->priv;
+@@ -137,6 +154,66 @@
+ 	return wcss->mem_region + offset;
+ }
+
++static int wcss_sec_add_license_bootargs(struct device *dev, void **next,
++					 size_t *data_len)
++{
++	struct wcss_license_bootargs *lic = *next;
++	const struct firmware *license;
++	size_t aligned_size, container_size;
++	u32 license_type = 0;
++	u32 lic_size;
++	int ret;
++
++	ret = request_firmware(&license, WCSS_LICENSE_FILE, dev);
++	if (ret) {
++		dev_info(dev, "No license file passed in bootargs\n");
++		return 0;
++	}
++
++	if (!license->data || !license->size) {
++		release_firmware(license);
++		return -EINVAL;
++	}
++
++	aligned_size = ALIGN(license->size, 4);
++	container_size = aligned_size + WCSS_LICENSE_HEADER_SIZE;
++	if (container_size > WCSS_LICENSE_BUF_MAX) {
++		release_firmware(license);
++		return -EFBIG;
++	}
++
++	if (!wcss_license_buf) {
++		wcss_license_buf = dma_alloc_coherent(dev, WCSS_LICENSE_BUF_MAX,
++						      &wcss_license_dma,
++						      GFP_KERNEL);
++		if (!wcss_license_buf) {
++			release_firmware(license);
++			return -ENOMEM;
++		}
++	}
++
++	/* SSLD container: 4 byte magic, u32 file size, file data padded to 4 */
++	memset(wcss_license_buf, 0, container_size);
++	memcpy(wcss_license_buf, WCSS_LICENSE_MAGIC, 4);
++	lic_size = license->size;
++	memcpy(wcss_license_buf + 4, &lic_size, sizeof(lic_size));
++	memcpy(wcss_license_buf + WCSS_LICENSE_HEADER_SIZE,
++	       license->data, license->size);
++	release_firmware(license);
++
++	lic->header.type = WCSS_LICENSE_BOOTARGS_TYPE;
++	lic->header.length = sizeof(*lic) - sizeof(lic->header);
++	if (!of_property_read_u32(dev->of_node, "license-type", &license_type))
++		lic->license_type = (u8)license_type;
++	lic->addr = cpu_to_le32((u32)wcss_license_dma);
++	lic->size = cpu_to_le32((u32)container_size);
++	*next = lic + 1;
++	*data_len += sizeof(*lic);
++	dev_info(dev, "License file copied in bootargs addr 0x%x size 0x%x\n",
++		 (u32)wcss_license_dma, (u32)container_size);
++	return 0;
++}
++
+ static int wcss_sec_prepare_userpd_bootargs(struct rproc *rproc)
+ {
+ 	struct wcss_sec *wcss = rproc->priv;
+@@ -146,7 +223,9 @@
+ 	const struct firmware *fw;
+ 	const char *fw_name;
+ 	ssize_t image_size;
++	size_t data_len;
+ 	size_t smem_size;
++	void *next;
+ 	void *bootargs;
+ 	void *smem;
+ 	u32 smem_id;
+@@ -168,9 +247,10 @@
+ 	if (!bootargs)
+ 		return -ENOMEM;
+
++	data_len = num_userpds * sizeof(*entry);
+ 	header = bootargs;
+ 	header->version = cpu_to_le16(WCSS_BOOTARGS_VERSION);
+-	header->data_len = cpu_to_le16(num_userpds * sizeof(*entry));
++	header->data_len = cpu_to_le16(data_len);
+ 	entry = bootargs + sizeof(*header);
+
+ 	for (i = 0; i < num_userpds; i++, entry++) {
+@@ -213,6 +293,17 @@
+ 		release_firmware(fw);
+ 	}
+
++	next = entry;
++	ret = wcss_sec_add_license_bootargs(wcss->dev, &next, &data_len);
++	if (ret)
++		goto out_free;
++
++	if (data_len > WCSS_BOOTARGS_SMEM_SIZE - sizeof(*header)) {
++		ret = -ENOSPC;
++		goto out_free;
++	}
++	header->data_len = cpu_to_le16(data_len);
++
+ 	ret = qcom_smem_alloc(WCSS_SMEM_HOST, smem_id,
+ 			      WCSS_BOOTARGS_SMEM_SIZE);
+ 	if (ret && ret != -EEXIST)

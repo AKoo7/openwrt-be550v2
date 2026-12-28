@@ -51,9 +51,24 @@ cleanup() {
 	UBI_ATTACHED=
 }
 
+# Preinit runs before mdev/procd populate /dev, so the ubiN / ubiN_M
+# character nodes do not exist yet. Create them from the sysfs dev
+# attribute (major:minor) so ubiblock can open the volume.
+ensure_ubi_nodes() {
+	local d n m
+
+	for d in /sys/class/ubi/ubi[0-9]*; do
+		[ -d "$d" ] || continue
+		n=${d##*/}
+		[ -e "/dev/$n" ] && continue
+		m=$(cat "$d/dev" 2>/dev/null) || continue
+		mknod "/dev/$n" c "${m%:*}" "${m#*:}" 2>/dev/null && chmod 600 "/dev/$n"
+	done
+}
+
 # mount the stock rootfs of slot $1; 1 if it does not hold stock
 mount_slot() {
-	local mtd ubi vol
+	local mtd ubi vol blk m i
 
 	mtd=$(find_mtd_index "$1")
 	[ -n "$mtd" ] || return 1
@@ -65,11 +80,25 @@ mount_slot() {
 	vol=$(ubinfo -d "$ubi" -N ubi_rootfs 2>/dev/null | sed -n 's/^Volume ID: *\([0-9]*\).*/\1/p')
 	[ -n "$vol" ] || { cleanup; return 1; }
 
+	ensure_ubi_nodes
 	ubiblock -c "/dev/ubi${ubi}_${vol}" || { cleanup; return 1; }
 	BLOCK="/dev/ubi${ubi}_${vol}"
 
+	blk="/dev/ubiblock${ubi}_${vol}"
+	if [ ! -e "$blk" ]; then
+		i=0
+		while [ ! -e "/sys/class/block/ubiblock${ubi}_${vol}/dev" ] && [ $i -lt 20 ]; do
+			i=$((i + 1))
+			usleep 50000 2>/dev/null || sleep 1
+		done
+		m=$(cat "/sys/class/block/ubiblock${ubi}_${vol}/dev" 2>/dev/null)
+		if [ -n "$m" ]; then
+			mknod "$blk" b "${m%:*}" "${m#*:}" 2>/dev/null
+		fi
+	fi
+
 	mkdir -p "$MNT"
-	mount -t squashfs -o ro "/dev/ubiblock${ubi}_${vol}" "$MNT" || { cleanup; return 1; }
+	mount -t squashfs -o ro "$blk" "$MNT" || { cleanup; return 1; }
 
 	[ -f "$MNT/$SRC_DIR/q6_fw0.mdt" ] || { cleanup; return 1; }
 }
@@ -96,7 +125,7 @@ copy_q6() {
 	local f
 
 	mkdir -p "$2"
-	for f in "$1"/q6_fw0.* "$1"/q6_fw1.* "$1"/iu_fw.* "$1"/fw_version.txt; do
+	for f in "$1"/q6_fw0.* "$1"/q6_fw1.* "$1"/iu_fw.* "$1"/license.pfm "$1"/fw_version.txt; do
 		[ -f "$f" ] || continue
 		case "$f" in *.flist) continue ;; esac
 		cp "$f" "$2/" || return 1
@@ -152,7 +181,7 @@ pack_qcn() {
 }
 
 save_q6() {
-	[ -f "$Q6_SAVED/q6_fw0.mdt" ] && return 0
+	[ -f "$Q6_SAVED/q6_fw0.mdt" ] && [ -f "$Q6_SAVED/license.pfm" ] && return 0
 	mount_stock || return 1
 	copy_q6 "$MNT/$SRC_DIR" "$Q6_SAVED.tmp" || { rm -rf "$Q6_SAVED.tmp"; return 1; }
 	rm -rf "$Q6_SAVED"
@@ -197,7 +226,7 @@ remove_q6() {
 	for f in "$Q6_DEST"/q6_fw0.* "$Q6_DEST"/q6_fw1.* "$Q6_DEST"/iu_fw.*; do
 		[ -e "$f" ] && restore "$f"
 	done
-	rm -f "$Q6_DEST/.stock"
+	rm -f "$Q6_DEST/license.pfm" "$Q6_DEST/.stock"
 }
 
 remove_qcn() {

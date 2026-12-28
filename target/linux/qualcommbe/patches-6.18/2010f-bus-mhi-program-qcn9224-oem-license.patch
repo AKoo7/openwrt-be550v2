@@ -1,0 +1,262 @@
+From: JiaY-shi <shi05275@163.com>
+Date: Tue, 28 Dec 2026 00:41:00 +0530
+Subject: [PATCH] bus: mhi: program QCN9224 OEM license before AMSS download
+
+The QCN9224 SBL publishes the address of a 34-byte NONCE in the
+PCIE_LOCAL_REG_RSV1 register of the PCIe endpoint. Read the nonce through
+the remap window, ask TME-L for the SoC-bounded ECDSA blob over SCM, and
+place SSED + SSLM metadata (pointing at the SSLD license.pfm container) in
+their own DMA buffer. Write the buffer DMA address to RSV1 so the SBL
+accepts the BHIE AMSS transfer.
+
+The license.pfm is the stock TP-Link file installed alongside the Q6
+firmware before ath12k probes.
+
+Signed-off-by: JiaY-shi <shi05275@163.com>
+---
+--- a/drivers/bus/mhi/host/boot.c
++++ b/drivers/bus/mhi/host/boot.c
+@@ -4,6 +4,7 @@
+  *
+  */
+ 
++#include <linux/bitfield.h>
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/dma-direction.h>
+@@ -16,8 +17,226 @@
+ #include <linux/random.h>
+ #include <linux/slab.h>
+ #include <linux/wait.h>
++#include <linux/firmware/qcom/qcom_scm.h>
+ #include "internal.h"
+ 
++#define QCN9224_FAMILY_NUM			0x4
++#define QCN9224_DEVICE_NUM			0x1a
++#define QCN9224_SOC_HW_VERSION_OFFS		0x224
++#define QCN9224_PCIE_LOCAL_REG_RSV1		0x3168
++#define QCN9224_PCIE_REMAP_BAR_CTRL_OFFS	0x310c
++#define QCN9224_WINDOW_ENABLE_BIT		0x40000000
++#define QCN9224_WINDOW_SHIFT			19
++#define QCN9224_WINDOW_VALUE_MASK		0x3f
++#define QCN9224_WINDOW_RANGE_MASK		0x7ffff
++#define QCN9224_MAX_UNWINDOWED_ADDRESS		0x80000
++#define QCN9224_NONCE_SIZE			34
++#define QCN9224_NONCE_ALLOC_SIZE		64
++#define QCN9224_ECDSA_DATA_SIZE			2048
++#define QCN9224_ECDSA_BUF_MAX			(2048 + 8 + 16)
++#define QCN9224_LICENSE_BUF_MAX			(512 * 1024)
++#define QCN9224_LICENSE_FILE			"ath12k/IPQ5332/hw1.0/license.pfm"
++#define QCN9224_QWES_SVC_ID			0x1e
++#define QCN9224_QWES_ECDSA_REQUEST		0x4
++
++static void *qcn_license_buf;
++static dma_addr_t qcn_license_dma;
++static size_t qcn_license_size;
++static void *qcn_ecdsa_buf;
++static dma_addr_t qcn_ecdsa_dma;
++
++static int mhi_qcn_select_window(struct mhi_controller *mhi_cntrl, u32 addr)
++{
++	u32 window = (addr >> QCN9224_WINDOW_SHIFT) & QCN9224_WINDOW_VALUE_MASK;
++	u32 prev_window, curr_window, read_val;
++	int ret, retry;
++
++	ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs,
++			   QCN9224_PCIE_REMAP_BAR_CTRL_OFFS, &prev_window);
++	if (ret)
++		return ret;
++
++	curr_window = (prev_window & ~QCN9224_WINDOW_VALUE_MASK) | window;
++	if (curr_window == prev_window)
++		return 0;
++
++	curr_window |= QCN9224_WINDOW_ENABLE_BIT;
++	mhi_write_reg(mhi_cntrl, mhi_cntrl->regs,
++		      QCN9224_PCIE_REMAP_BAR_CTRL_OFFS, curr_window);
++
++	for (retry = 0; retry < 10; retry++) {
++		ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs,
++				   QCN9224_PCIE_REMAP_BAR_CTRL_OFFS, &read_val);
++		if (ret)
++			return ret;
++		if (read_val == curr_window)
++			return 0;
++		mdelay(1);
++	}
++
++	return -EINVAL;
++}
++
++static void *mhi_qcn_build_license(struct device *dev, size_t *size)
++{
++	const struct firmware *license;
++	size_t aligned_size, container_size;
++	u32 lic_size;
++	int ret;
++
++	ret = request_firmware(&license, QCN9224_LICENSE_FILE, dev);
++	if (ret) {
++		dev_info(dev, "No license file passed in RSV1\n");
++		return NULL;
++	}
++
++	if (!license->data || !license->size) {
++		release_firmware(license);
++		return NULL;
++	}
++
++	aligned_size = ALIGN(license->size, 4);
++	container_size = aligned_size + 8;
++	if (container_size > QCN9224_LICENSE_BUF_MAX) {
++		release_firmware(license);
++		return NULL;
++	}
++
++	if (!qcn_license_buf) {
++		qcn_license_buf = dma_alloc_coherent(dev,
++						     QCN9224_LICENSE_BUF_MAX,
++						     &qcn_license_dma,
++						     GFP_KERNEL);
++		if (!qcn_license_buf) {
++			release_firmware(license);
++			return NULL;
++		}
++	}
++
++	memset(qcn_license_buf, 0, container_size);
++	memcpy(qcn_license_buf, "SSLD", 4);
++	lic_size = license->size;
++	memcpy(qcn_license_buf + 4, &lic_size, sizeof(lic_size));
++	memcpy(qcn_license_buf + 8, license->data, license->size);
++	release_firmware(license);
++
++	qcn_license_size = container_size;
++	*size = container_size;
++	return qcn_license_buf;
++}
++
++static void mhi_qcn_program_license(struct mhi_controller *mhi_cntrl)
++{
++	struct device *dev = &mhi_cntrl->mhi_dev->dev;
++	struct device *dma_dev = mhi_cntrl->cntrl_dev;
++	void *nonce, *meta, *license;
++	dma_addr_t nonce_dma;
++	u32 soc_info, sram_addr, rd_val, consumed = 0;
++	u32 lic_addr, lic_size, meta_len = 8;
++	size_t license_size = 0;
++	int i, ret;
++
++	ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs,
++			   QCN9224_SOC_HW_VERSION_OFFS, &soc_info);
++	if (ret)
++		return;
++
++	if (FIELD_GET(GENMASK(31, 28), soc_info) != QCN9224_FAMILY_NUM ||
++	    FIELD_GET(GENMASK(27, 16), soc_info) != QCN9224_DEVICE_NUM)
++		return;
++
++	license = mhi_qcn_build_license(dma_dev, &license_size);
++	if (!license) {
++		mhi_write_reg(mhi_cntrl, mhi_cntrl->regs,
++			      QCN9224_PCIE_LOCAL_REG_RSV1, 0);
++		return;
++	}
++
++	ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs,
++			   QCN9224_PCIE_LOCAL_REG_RSV1, &sram_addr);
++	if (ret || !sram_addr) {
++		dev_err(dev, "No NONCE address from endpoint\n");
++		mhi_write_reg(mhi_cntrl, mhi_cntrl->regs,
++			      QCN9224_PCIE_LOCAL_REG_RSV1, 0);
++		return;
++	}
++
++	dev_info(dev, "Reading NONCE from Endpoint\n");
++	nonce = dma_alloc_coherent(dma_dev, QCN9224_NONCE_ALLOC_SIZE,
++				   &nonce_dma, GFP_KERNEL);
++	if (!nonce) {
++		mhi_write_reg(mhi_cntrl, mhi_cntrl->regs,
++			      QCN9224_PCIE_LOCAL_REG_RSV1, 0);
++		return;
++	}
++	memset(nonce, 0, QCN9224_NONCE_ALLOC_SIZE);
++
++	ret = mhi_qcn_select_window(mhi_cntrl, sram_addr);
++	if (ret) {
++		dev_err(dev, "Failed to select endpoint SRAM window: %d\n", ret);
++		goto err_write_zero;
++	}
++
++	for (i = 0; i < QCN9224_NONCE_SIZE; i += 4) {
++		u32 rd_addr = ((sram_addr + i) & QCN9224_WINDOW_RANGE_MASK) +
++			      QCN9224_MAX_UNWINDOWED_ADDRESS;
++
++		ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, rd_addr, &rd_val);
++		if (ret)
++			goto err_write_zero;
++		memcpy(nonce + i, &rd_val, sizeof(rd_val));
++	}
++
++	if (!qcn_ecdsa_buf) {
++		qcn_ecdsa_buf = dma_alloc_coherent(dma_dev, QCN9224_ECDSA_BUF_MAX,
++						   &qcn_ecdsa_dma, GFP_KERNEL);
++		if (!qcn_ecdsa_buf) {
++			dev_err(dev, "Failed to allocate ECDSA buffer\n");
++			goto err_write_zero;
++		}
++	}
++	memset(qcn_ecdsa_buf, 0, QCN9224_ECDSA_BUF_MAX);
++
++	ret = qti_scm_get_ecdsa_blob(QCN9224_QWES_SVC_ID,
++				     QCN9224_QWES_ECDSA_REQUEST,
++				     nonce_dma, QCN9224_NONCE_SIZE,
++				     qcn_ecdsa_dma + 8,
++				     QCN9224_ECDSA_DATA_SIZE, &consumed);
++	if (ret) {
++		dev_err(dev, "Failed to get ECDSA blob from TZ/TME-L, ret %d\n",
++			ret);
++		goto err_write_zero;
++	}
++
++	if (8 + ALIGN(consumed, 4) + 16 > QCN9224_ECDSA_BUF_MAX) {
++		dev_err(dev, "Invalid ECDSA blob size %u\n", consumed);
++		goto err_write_zero;
++	}
++
++	memcpy(qcn_ecdsa_buf, "SSED", 4);
++	memcpy(qcn_ecdsa_buf + 4, &consumed, sizeof(consumed));
++
++	meta = qcn_ecdsa_buf + 8 + ALIGN(consumed, 4);
++	lic_addr = lower_32_bits(qcn_license_dma);
++	lic_size = (u32)qcn_license_size;
++	memcpy(meta, "SSLM", 4);
++	memcpy(meta + 4, &meta_len, sizeof(meta_len));
++	memcpy(meta + 8, &lic_addr, sizeof(lic_addr));
++	memcpy(meta + 12, &lic_size, sizeof(lic_size));
++
++	mhi_write_reg(mhi_cntrl, mhi_cntrl->regs,
++		      QCN9224_PCIE_LOCAL_REG_RSV1, lower_32_bits(qcn_ecdsa_dma));
++	dev_info(dev, "License file address copied to PCIE_PCIE_LOCAL_REG_PCIE_LOCAL_RSV1 (ecdsa 0x%x consumed %u, license 0x%x size 0x%x)\n",
++		 lower_32_bits(qcn_ecdsa_dma), consumed, lic_addr, lic_size);
++	dma_free_coherent(dma_dev, QCN9224_NONCE_ALLOC_SIZE, nonce, nonce_dma);
++	return;
++
++err_write_zero:
++	dma_free_coherent(dma_dev, QCN9224_NONCE_ALLOC_SIZE, nonce, nonce_dma);
++	mhi_write_reg(mhi_cntrl, mhi_cntrl->regs,
++		      QCN9224_PCIE_LOCAL_REG_RSV1, 0);
++}
++
+ /* Setup RDDM vector table for RDDM transfer and program RXVEC */
+ int mhi_rddm_prepare(struct mhi_controller *mhi_cntrl,
+ 		     struct image_info *img_info)
+@@ -631,6 +850,8 @@
+ 	if (!image_info)
+ 		return -EIO;
+ 
++	mhi_qcn_program_license(mhi_cntrl);
++
+ 	ret = mhi_fw_load_bhie(mhi_cntrl,
+ 			       /* Vector table is the last entry */
+ 			       &image_info->mhi_buf[image_info->entries - 1]);
