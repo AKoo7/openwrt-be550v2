@@ -7,19 +7,21 @@ has its own profile in the same tree.
 Target: `qualcommbe/ipq53xx`, kernel 6.18.
 
 > [!CAUTION]
-> **This port has never run on real hardware.** The images build and were
-> checked offline against the stock firmware 1.3.3, nothing more. It may
-> not boot, and a failed install may leave the router unusable.
-> Do not install it on a router you need, and do not install it without a
-> UART adapter. No pre-built images are published until a first boot is
-> confirmed.
+> **Experimental community port — validated on one BE550 v2.0 unit.**
+> The UART/TFTP install path below, slot 1 NAND cold boot, LAN/WAN (at
+> 1 Gbps), tri-band Wi-Fi with the stock Q6 1.4/QCN firmware, and the LED
+> daemon were verified on a physical BE550 v2.0.0. Sysupgrade, the stock
+> web-UI install path and the BE9300 v2 profile are **not** hardware
+> tested. Keep the stock firmware in the other slot and use UART; a
+> failed install can leave the router unbootable without serial recovery.
 
 > [!NOTE]
-> Most of this port was written with an AI assistant and checked only
-> against the stock firmware files. See
+> Most of this port was written with an AI assistant; the bring-up
+> results above were measured on hardware. See
 > [PROVENANCE.md](docs/be550-v2/PROVENANCE.md). Problems with this tree
-> go to [its issues](https://github.com/sopanatx/openwrt-be550v2/issues),
-> not to the OpenWrt project.
+> go to [its issues](https://github.com/AKoo7/openwrt-be550v2/issues),
+> not to the OpenWrt project. Pre-built images are attached to the
+> [GitHub releases](https://github.com/AKoo7/openwrt-be550v2/releases).
 
 > [!WARNING]
 > Unofficial community port. Not affiliated with, endorsed by, or supported
@@ -29,15 +31,16 @@ Target: `qualcommbe/ipq53xx`, kernel 6.18.
 This is for **hardware version 2** only. The Archer BE550 v1 is a
 different board.
 
-Repository: <https://github.com/sopanatx/openwrt-be550v2> (branch
-`main`). It is a fork of the Flint 3 tree; the other branches and the
-tags come from that project.
+Upstream repository: <https://github.com/sopanatx/openwrt-be550v2>
+(branch `main`). Release fork: <https://github.com/AKoo7/openwrt-be550v2>.
+It is a fork of the Flint 3 tree; the other branches and the tags come
+from that project.
 
 ## Supported models
 
 | Model on the label | Hardware version | LAN ports | Build profile | State |
 |---|---|---|---|---|
-| Archer BE550 | Ver 2.0, 2.6, 2.26 | 4x 2.5G | `tplink_archer-be550-v2` | builds, untested |
+| Archer BE550 | Ver 2.0, 2.6, 2.26 | 4x 2.5G | `tplink_archer-be550-v2` | verified on v2.0.0 (see Status) |
 | Archer BE9300 | Ver 2.0 | 1x 2.5G + 3x 1G | `tplink_archer-be9300-v2` | builds, untested, more risk |
 
 How to find your model:
@@ -78,7 +81,7 @@ Not supported:
 | Block | Detail |
 |---|---|
 | SoC | Qualcomm IPQ5332, 4x Cortex-A53, reference design AP-MI01.6 |
-| RAM | 512 MiB DDR4 |
+| RAM | 1 GiB DDR4 (measured; stock DTS says 512 MiB, U-Boot fills `memory@40000000` from SMEM) |
 | Flash | 128 MiB SPI NAND, two firmware slots (A/B) |
 | Wi-Fi 2.4 GHz | IPQ5332 internal radio, ath12k (AHB) |
 | Wi-Fi 5 + 6 GHz | one QCN9224 (QCN9274 family), dual-MAC, ath12k (PCIe) |
@@ -96,47 +99,58 @@ Stock device trees: [docs/be550-v2/stock/](docs/be550-v2/stock/).
 
 ## Status
 
-Nothing in this table is confirmed on a router. "Built" means the code is
-in the image and was checked against stock data or stock code.
+Verified on a physical Archer BE550 v2.0.0 unless marked otherwise.
+"Built" means the code is in the image and was checked against stock data
+or stock code, but not exercised on the hardware.
 
 | Feature | State | Note |
 |---|---|---|
-| Image build (both models) | Built | |
-| Stock web UI accepts the image | Built | header, MD5, support list and version checked against the stock upgrade tool |
-| Boot | Unknown | the FIT config name TP-Link U-Boot asks for is not known; the image carries four candidates |
-| WAN 2.5G | Built | |
-| LAN switch, BE550 v2 | Built | register setup matches the stock driver |
-| LAN port order, BE550 v2 | Built | from the stock configuration, not checked with a cable |
-| LAN switch, BE9300 v2 | Built | unmanaged, see below |
-| Wi-Fi 2.4 / 5 / 6 GHz | Unknown | firmware signing, see "Wi-Fi firmware" |
+| Image build (both models) | Built | BE550 v2 image tested |
+| Stock web UI accepts the image | Not tested | header, MD5, support list and version checked against the stock upgrade tool only |
+| Boot | Verified | TFTP initramfs and NAND slot 1 cold boot; U-Boot uses `config@BE550_2_0_0` |
+| WAN 2.5G | Verified | link/DHCP/internet verified at 1 Gbps against a 1G peer; 2.5G link rate not yet tested |
+| LAN switch, BE550 v2 | Verified | RTL8372N reset via GPIO 30, bidirectional traffic on LAN, 10G CPU link |
+| LAN port order, BE550 v2 | Built | from the stock configuration; not every jack individually labelled on a cable test |
+| LAN switch, BE9300 v2 | Built | unmanaged, see below; not hardware tested |
+| Wi-Fi 2.4 / 5 / 6 GHz | Verified | stock Q6 1.4 + QCN firmware; three APs up on `phy0` |
 | Wi-Fi MAC addresses, calibration | Built | read from the stock partitions |
-| LED | Built | frames equal the stock ones byte for byte, not tried on the microcontroller |
-| Buttons, USB | Built | |
-| sysupgrade (A/B slots) | Built | |
-| Return to stock | Untested | see "Return to stock" |
+| LED | Verified | `be550v2-ledd` priority/mutex/RGB CRC/night/button/Wi-Fi polling; MCU v1.1.0-20250909 queried |
+| Buttons, USB | Built | reset/WPS/Wi-Fi/LED GPIO keys and USB3 in DTS; LED button toggle verified |
+| sysupgrade (A/B slots) | Not tested | use the UART/TFTP install path below for now |
+| Return to stock | Verified | stock slot 0 boots; `tp_boot_idx` selects slot |
 
 ### Wi-Fi firmware
 
-Both Wi-Fi chips check the signature of their firmware, and the firmware
-that OpenWrt ships may be refused:
+The BE550 v2 needs stock Q6 firmware 1.4 (TP-Link-signed) and the stock
+QCN firmware plus `license.pfm`; the early WMI thermal-config send fixes
+a Q6 1.4 crash at ~1.1 s after core start.
+
+Both Wi-Fi chips check the signature of their firmware, and the upstream
+firmware that OpenWrt ships is refused:
 
 | Chip | Stock firmware | OpenWrt firmware |
 |---|---|---|
-| IPQ5332 Q6 (2.4 GHz) | TP-Link certificate chain | Qualcomm |
-| QCN9274 family (5 + 6 GHz) | Qualcomm production root | Qualcomm test root |
+| IPQ5332 Q6 (2.4 GHz) | TP-Link certificate chain (1.4) | Qualcomm (1.6) rejected with `wcss_reset failed (-22)` |
+| QCN9274 family (5 + 6 GHz) | Qualcomm production root | Qualcomm test root rejected at BHI |
 
-The Archer BE550 v1 refuses the OpenWrt 5/6 GHz firmware for this reason
-(`mhi mhi0: Image transfer failed`, `ERROR_CODE value: 0xef0a0002`) and
-runs with the stock one. The v2 probably does the same. The three radios
-are linked for MLO, so if one firmware is refused, no band comes up.
+The three radios are linked for MLO, so if one firmware is refused, no
+band comes up. The v2 needs the stock firmware for both chips; the early
+WMI thermal-config send in ath12k and the OEM-license/secure-PIL patches
+in this tree make the stock TP-Link-signed images load.
 
 The stock firmware cannot be redistributed. The image takes it from your
 own router instead, without user action:
 
-1. The first boot copies the stock Wi-Fi firmware from the stock slot to
-   `/etc/be550v2` (about 15 MB). A sysupgrade keeps it.
-2. `be550v2-wifi-check` runs at each boot. If no Wi-Fi device appears in
-   180 seconds, it changes to the next firmware set and reboots:
+1. A preinit hook runs `be550v2-stock-wifi-fw install all` before ath12k
+   probes (on squashfs+overlay NAND boots it runs again after
+   `mount_root()` makes `/etc` writable). It copies the stock Q6/QCN
+   firmware (including `license.pfm`) from the stock slot to
+   `/etc/be550v2` (about 15 MB) and installs it under `/lib/firmware`.
+   **Keep the stock slot intact** until it has been copied off; if both
+   slots are erased, Wi-Fi firmware is lost.
+2. `be550v2-wifi-check` runs at each boot as a fallback. If no Wi-Fi
+   device appears in 180 seconds, it changes to the next firmware set and
+   reboots:
 
    | Set | 2.4 GHz | 5 + 6 GHz |
    |---|---|---|
@@ -158,11 +172,13 @@ be550v2-stock-wifi-fw install qcn      # all | q6 | qcn
 be550v2-stock-wifi-fw remove
 ```
 
-When the image runs from RAM (initramfs), the check does not reboot. Use
-the commands above and reload the ath12k modules.
-
-It is possible that no firmware set works with ath12k. Then Wi-Fi stays
-down until someone finds the cause.
+Verified: on a NAND cold boot the preinit hook installed the stock Q6 1.4
+and QCN firmware, `q6wcss` started, `/sys/class/ieee80211/phy0` appeared,
+and `/etc/be550v2/wifi-fw-state` showed `upstream-ok`. With the country
+set to `US`, the three APs came up on 2.4 GHz ch1 20 MHz, 5 GHz ch36
+80 MHz and 6 GHz ch1 5955 MHz 80 MHz; MLO remains off by default (as in
+stock). When the image runs from RAM (initramfs), the check does not
+reboot; use the commands above and reload the ath12k modules.
 
 ### Archer BE9300 v2
 
@@ -201,13 +217,22 @@ sudo apt install build-essential clang flex bison g++ gawk gcc-multilib \
 them out there.)
 
 ```sh
-git clone https://github.com/sopanatx/openwrt-be550v2.git
+git clone https://github.com/AKoo7/openwrt-be550v2.git
 cd openwrt-be550v2
 ./scripts/feeds update -a
 ./scripts/feeds install -a
 cp configs/be550-v2.diffconfig .config      # or configs/be9300-v2.diffconfig
 make defconfig
 make -j"$(nproc)"
+```
+
+Set the kernel build identity in `.config` before the first kernel build
+so release images do not leak your local user/hostname in `uname -a`:
+
+```sh
+sed -i 's/^CONFIG_KERNEL_BUILD_USER=.*/CONFIG_KERNEL_BUILD_USER="openwrt"/; \
+        s/^CONFIG_KERNEL_BUILD_DOMAIN=.*/CONFIG_KERNEL_BUILD_DOMAIN="openwrt"/' .config
+make defconfig
 ```
 
 The two `diffconfig` files select the device and LuCI. Use
@@ -224,79 +249,139 @@ Images are in `bin/targets/qualcommbe/ipq53xx/`:
 | File | Use |
 |---|---|
 | `*-initramfs.itb` | boots from RAM over TFTP, writes nothing to flash (needs UART) |
-| `*-squashfs-web-ui-factory.bin` | first install from the stock web UI |
-| `*-squashfs-sysupgrade.bin` | later upgrades from OpenWrt |
-| `*-squashfs-factory.ubi` | raw UBI image of one firmware slot, for U-Boot |
+| `*-squashfs-factory.ubi` | raw UBI image of one firmware slot, flashed with `ubiformat` |
+| `*-squashfs-sysupgrade.bin` | future upgrades from OpenWrt (not yet tested; see Install) |
+| `*-squashfs-web-ui-factory.bin` | stock web-UI upload attempt (not yet tested; see Install) |
 
 ## Install
 
+The validated install path uses UART + TFTP to run an initramfs (no flash
+write), backs up all MTD partitions, writes the raw UBI image into the
+**inactive** `rootfs_1` slot (leaving stock in `rootfs`), and sets the
+U-Boot slot selector. It does **not** overwrite the stock slot.
+
 ### Before you start
 
-- Get a USB-UART adapter. Measure the voltage on the router's TX pin
-  first (3.3 V or 1.8 V) and set the adapter to match. Connect GND, RX and
-  TX only, never VCC. Settings: 115200 8N1.
-- Without UART there is no known way to recover a router that does not
-  boot. On the Archer BE550 v1, holding reset at power-on opens a U-Boot
-  web page that accepts only signed TP-Link images, and there is no TFTP
-  recovery. Expect the same on the v2.
-- On the v1 the UART header is 4 pins (TX, RX, GND, VCC) at 3.3 V. The
-  v2 header is not documented yet: measure before you connect.
+- USB-UART adapter at **115200 8N1** (connect GND, RX, TX; measure the
+  board's TX level first, never connect VCC blindly). Without UART there
+  is no known recovery path.
+- Ethernet cable from the router LAN (lan1–lan4) to the host; host TFTP
+  server reachable at `192.168.50.1` with the initramfs file in its root.
+- `-initramfs.itb` and `-squashfs-factory.ubi` from the
+  [releases](https://github.com/AKoo7/openwrt-be550v2/releases) (or built
+  as above). Verify the SHA-256 sums.
+- The unit must still have stock firmware in its active slot (`rootfs`,
+  mtd12). Do not erase or overwrite both slots.
 
-### A. Test from RAM (recommended first step)
+### A. Back up, then boot the RAM initramfs
 
-Boot the `initramfs.itb` image from U-Boot over TFTP. Flash is not
-written; a power cycle returns to the stock firmware.
+1. Power-cycle and stop U-Boot at `Hit any key to stop autoboot` (send a
+   space) to reach the `IPQ5332#` prompt. The stock U-Boot prompt accepts
+   these runtime commands (nothing is saved to NAND):
 
-The exact U-Boot commands are not written here yet: the load address and
-the FIT config name must come from a real unit. If you have UART access,
-please send the stock boot log and the output of `printenv` (see
-"Reports wanted").
-
-### B. Install from the stock web UI
-
-At your own risk. The stock updater writes only the inactive slot, and
-the stock firmware stays in the other slot. It is not confirmed that
-U-Boot falls back to that slot when the new one fails.
-
-1. Stock web UI: Advanced > System > Firmware Update. Upload
-   `*-squashfs-web-ui-factory.bin` for your model.
-2. OpenWrt answers at `192.168.1.1` on LAN. SSH user `root`, no password.
-   Set a password at once.
-3. Back up the calibration and factory data before anything else, and
-   copy the files off the router:
-
-   ```sh
-   cat /proc/mtd                    # find ART and tp_data
-   cat /dev/mtdX > /tmp/art.bin
+   ```
+   setenv ipaddr 192.168.50.2
+   setenv serverip 192.168.50.1
+   setenv netmask 255.255.255.0
+   ping 192.168.50.1
+   tftpboot 0x46000000 openwrt-qualcommbe-ipq53xx-tplink_archer-be550-v2-initramfs.itb
+   bootm 0x46000000#config@BE550_2_0_0
    ```
 
-   The ART partition holds the radio calibration of your unit. It cannot
-   be replaced.
-4. Wait for Wi-Fi on the first boot. The router can reboot up to three
-   times by itself to find a Wi-Fi firmware that the chips accept (about
-   4 minutes each).
+   The image runs entirely from RAM; a power cycle returns to stock.
+2. OpenWrt comes up at `192.168.1.1` on LAN (SSH `root`, blank password).
+   **Back up every MTD partition** and copy the files off the router:
 
-### Upgrade
+   ```sh
+   cat /proc/mtd
+   for n in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+     dd if=/dev/mtd$n bs=131072 of=/tmp/mtd$n.bin
+   done
+   sha256sum /tmp/mtd*.bin
+   ```
 
-From OpenWrt: `sysupgrade <file>-squashfs-sysupgrade.bin`.
+   Copy the 17 files + hashes to your host. `mtd10` (ART calibration) and
+   `mtd14` (tp_data factory data) are unique to your unit.
+
+### B. Flash the inactive slot (`rootfs_1`, mtd13)
+
+1. Copy `*-squashfs-factory.ubi` to `/tmp/factory.ubi` on the router and
+   verify its sha256.
+2. Confirm the partition table names (`mtd12` = `rootfs`, `mtd13` =
+   `rootfs_1`) and format/write the inactive slot:
+
+   ```sh
+   ubiformat /dev/mtd13 -s 2048 -O 2048 -y -f /tmp/factory.ubi
+   ```
+
+   Expected UBI volumes on mtd13: `kernel`, `rootfs`, `rootfs_data`
+   (`ubiattach -m 13` then check `/sys/class/ubi/ubi*/name`; detach when
+   done).
+3. Check the U-Boot environment reads cleanly (`fw_printenv` must show no
+   CRC error), then select slot 1:
+
+   ```sh
+   fw_setenv tp_boot_idx 1
+   fw_printenv tp_boot_idx
+   sync
+   ```
+
+   Do **not** run `fw_setenv` if `fw_printenv` reports a bad CRC or
+   cannot read the environment. The validated factory environment keys
+   were `config_name`, `tp_bootargs`, `sbl_updated`; the selector key is
+   `tp_boot_idx`.
+4. Cold boot / power-cycle. U-Boot should print `Find boot alter flag!`
+   and `curent index: 1, next:0` and boot the FIT from `rootfs_1`.
+   First boot takes ~30–45 s. SSH to `192.168.1.1` and check:
+
+   ```sh
+   uname -a                 # Linux 6.18.39 ... aarch64
+   cat /proc/cmdline        # ubi.mtd=rootfs_1 ... root=/dev/ubiblock0_1
+   cat /sys/class/net/wan/speed
+   cat /etc/be550v2/wifi-fw-state   # upstream-ok
+   ls /sys/class/ieee80211/
+   ip -br link
+   ```
+
+   The preinit hook copies the stock Q6/QCN Wi-Fi firmware from the stock
+   slot before ath12k loads; keep the stock slot intact.
+
+### Other install / upgrade paths
+
+- **Stock web-UI upload** (`*-squashfs-web-ui-factory.bin`): **not
+  tested** on hardware. The stock updater writes the inactive slot; UART
+  recovery is still required. Prefer the UART/TFTP path above.
+- **sysupgrade from OpenWrt** (`*-squashfs-sysupgrade.bin`): **not yet
+  tested**; do not rely on it for now.
 
 ### Return to stock
 
-Untested. The stock firmware stays in the slot that OpenWrt did not
-overwrite, until the first sysupgrade writes to it. The U-Boot variable
-`tp_boot_idx` selects the slot (`fw_printenv tp_boot_idx`). Do not rely
-on this before someone confirms it with UART attached.
+The stock slot 0 remains untouched. Select it with:
+
+```sh
+fw_setenv tp_boot_idx 0     # or from U-Boot prompt: setenv tp_boot_idx 0; bootipq
+```
+
+and cold boot; stock firmware comes back at `192.168.0.1`. (At the U-Boot
+prompt, `setenv` without `saveenv` changes the selector for this boot
+only.) Do not overwrite the stock slot until rollback has been tested.
 
 ## LED
 
+`be550v2-ledd` implements the stock LED MCU state machine (priority,
+mutex, duration, keep, night mode, RGB frames, Wi-Fi and WAN polling,
+button toggle). The CLI can send events or set colours:
+
 ```sh
-be550v2-led status internet-up      # stock status events
-be550v2-led on ff8800               # static colour, RRGGBB
-be550v2-led mode breathing 0000ff
+be550v2-led send INTERNET_UP         # ubus led event / stock status byte
+be550v2-led status internet-up       # alias for the stock status name
+be550v2-led on ff8800                # static colour, RRGGBB
+be550v2-led rgb breathing 0000ff 000000 2
 be550v2-led off
+be550v2-led toggle                   # same as the LEDs button
 ```
 
-Boot, WAN up/down, reboot and sysupgrade send the stock status events.
+Boot, WAN up/down, reboot and sysupgrade hook the stock status events.
 
 ## Reports wanted
 
@@ -343,8 +428,10 @@ and in the v1 pull request.
   it down (`wifi down; wifi up` recovers); a flood of ath12k messages on
   the serial console can stall Wi-Fi (lower `conloglevel`).
 - The FCC photos of the v2 (FCC ID 2BH7FBE550V2) show a 1 GB DDR4 chip.
-  The stock device tree and the stock memory configuration say 512 MiB.
-  `free -m` on a running unit will settle it.
+  The stock device tree and stock memory configuration say 512 MiB, but
+  the unit measures 1 GiB: `/proc/device-tree/memory@40000000/reg` is
+  0x40000000 + 0x40000000 and `MemTotal` is 884984 kB. U-Boot fills the
+  memory node from SMEM; no static `/memory` node is added in the DTS.
 
 ## Where the port is
 
@@ -356,7 +443,7 @@ and in the v1 pull request.
 | `target/linux/qualcommbe/ipq53xx/base-files/` | network setup, MAC addresses, Wi-Fi firmware fallback, LED, sysupgrade |
 | `scripts/tplink-mkimage-2023.py` | TP-Link web UI image container |
 | `package/firmware/ipq-wifi/` | Wi-Fi board files |
-| `package/utils/be550v2-i2cw/` | I2C writer for the LED microcontroller |
+| `package/utils/be550v2-i2cw/` | LED controller I2C helper and `be550v2-ledd` daemon |
 | `package/kernel/be9300v2-switch/` | BE9300 v2 switch setup |
 | `configs/be550-v2.diffconfig`, `configs/be9300-v2.diffconfig` | build configuration |
 | `docs/be550-v2/` | hardware notes, stock device trees, provenance |

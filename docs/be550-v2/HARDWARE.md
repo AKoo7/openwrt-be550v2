@@ -5,7 +5,7 @@ stock device tree dumped to `stock/BE550_2_0_0.dts`. File paths below are inside
 
 ## SoC / memory / flash
 - Qualcomm IPQ5332 (4x Cortex-A53), board `AP-MI01.6`, stock compatible `qcom,ipq5332-ap-mi01.6`.
-- RAM: stock DTS `memory` node is 0x20000000 (512 MiB) and the CDT is `cdt-AP-MI01.6_512M16_DDR4.bin`. The FCC internal photos (FCC ID 2BH7FBE550V2) show a Samsung K4A8G16 (1 GB). Not settled; U-Boot normally corrects the memory node at boot.
+- RAM: stock DTS `memory` node is 0x20000000 (512 MiB) and the CDT is `cdt-AP-MI01.6_512M16_DDR4.bin`, but the unit measures **1 GiB**: `/proc/device-tree/memory@40000000/reg` = 0x40000000 base + 0x40000000 size, `MemTotal` = 884984 kB in mainline. U-Boot fills the memory node from SMEM; no static `/memory` node is added in the mainline DTS.
 - 128 MiB QSPI NAND on `nand@79b0000` (ECC 4 bit / 512 B, 8-bit bus).
 - Stock DTS also has SPI NOR node `n25q128a11`; unused by partition table (boot is NAND).
 
@@ -34,14 +34,14 @@ Dual-slot A/B layout. `default-mac`, `product-info`, `support-list` etc. are log
 partitions with size 0 (stored inside `tp_data`/firmware header, not raw NAND).
 
 ## Ethernet
-- MDIO `qcom,ipq40xx-mdio` at 0x90000, PHY reset GPIOs 30 and 39 (active high in stock).
+- MDIO `qcom,ipq40xx-mdio` at 0x90000, PHY reset GPIOs 30 and 39 (active high in stock). Mainline drives GPIO 30 as the RTL8372N reset (`GPIO_ACTIVE_HIGH`, the rtl837x driver pulses high→low→high and reinitializes the switch) and GPIO 39 as the RTL8221B reset on the MDIO bus node (`GPIO_ACTIVE_LOW`, 10 ms assert / 100 ms deassert) so it is released before the c45 scan on cold boot.
 - PPE port 1 (uniphy0, mac mode 0x0c = SGMII+ / 2500base-x): **Realtek RTL8221B** 2.5G PHY at MDIO addr 0x07, C45. Stock `dp2`, link-poll. Likely WAN.
 - PPE port 2 (uniphy1, mac mode 0x0d, `xfi-mode`, forced 10G full): **Realtek RTL8372** (rtl8372vb) 4x 2.5G switch, MDIO addr 0x1d. Stock `dp1`. 4 LAN ports.
 - Stock SSDK: `switch_lan_bmp = 0x06`, `switch_wan_bmp = 0x00`, `port_type = "TP_EXT_SWITCH_RTL8372"`.
 - Stock `qca-ssdk.ko` `rtl8372n_init()` (disassembled): RX PN swap on SDS0 and SDS1 (page 0 reg 0 bit 9, page 6 reg 2 bit 13), **no TX swap**, `0xa90 <- 0xc` (MDI reverse), `0xa94 <- 0x596a` (PHY TX polarity swap). Then `rtk_sdsMode_set(0, SERDES_10GR)`, N-way off, CPU port 3.
 - Front-panel LAN order: stock `default-config`, section `BE550_2_0_0`, switch `rtl8372vb`: `lan_phy_port_set 1:5 2:4 3:6 4:7` (LAN1 = switch port 5, LAN2 = 4, LAN3 = 6, LAN4 = 7), `switch_port cpu` = 3.
 - **Archer BE9300 v2 differs**: section `BE9300_2_0_0` uses switch `rtl8367s`, `lan_phy_port_set 1:16 2:0 3:1 4:2`, CPU port 17, labels `lan2g5_1 lan2 lan3 lan4`. See "Archer BE9300 v2" below.
-- PHY reset GPIOs: stock `rtl8221b_init` names GPIO 39 for the WAN RTL8221B and GPIO 43 for the LAN one (BE9300 v2 only). GPIO 30 is then the switch reset (by elimination, not stated in stock).
+- PHY reset GPIOs: stock `rtl8221b_init` names GPIO 39 for the WAN RTL8221B and GPIO 43 for the LAN one (BE9300 v2 only). GPIO 30 is the switch reset. Verified on hardware: driving GPIO 30 triggers `START/FINISH HW RESET` and the RTL8372 is re-probed with working LAN traffic; GPIO 39 on the MDIO node prevents `MDIO device at address 7 is missing` on cold NAND boot.
 - U-Boot env (stock `etc/uci-defaults/30_uboot-envtools`, board `qcom,ipq5332-ap-mi01.6`): `0:APPSBLENV`, offset 0x0, env size 0x40000, sector 0x20000, 2 sectors.
 
 ## Archer BE9300 v2 (Ethernet only; the rest is the same board)
@@ -84,7 +84,7 @@ partitions with size 0 (stored inside `tp_data`/firmware header, not raw NAND).
   - Status events = one 1-byte write. Bytes from `default-config`, section `led_combination` (`cmd`): GENERAL_OFF 160, REBOOT 161, INTERNET_UP 162, INTERNET_DOWN and WAN_DOWN 163, INTERNET_WIFI_DOWN 164, WIFI_DOWN 165 (also FACTORY_TEST_BEGIN), UPGRADE 166, RESET 167, WPS_INPROGRESS 168. WIFI_UP, INIT_END, GENERAL_ON have no byte. No event has `rgb_cmd`.
   - MCU firmware update path, never send: 0x20 (CHECK_VERSION, then reads 3 bytes), 0x30 / 0x31 / 0x32 (Ymodem upgrade), 0x18.
 - `etc/led_controller/firmware` only has MCU images for other models (BE550 **v1**, GE800, GE650, GXE75).
-- OpenWrt: I2C node added in the DTS (mainline has this QUP only as SPI); `be550v2-i2cw` sends the write. `be550v2-led status <name> | on [rrggbb] | off | mode <name> [c1 [c2]] | event <byte>`. Boot, WAN hotplug, reboot and sysupgrade send status events. Whether the v2 MCU honours the RGB frame (no stock event has `rgb_cmd`) is untested.
+- OpenWrt: I2C node added in the DTS (mainline has this QUP only as SPI); `be550v2-i2cw` sends the write. `be550v2-ledd` implements the stock `led_combination` event state machine and RGB/status writes; `be550v2-led send <event> | on [rrggbb] | off | mode <name> [c1 [c2]] | rgb <mode> <c1> [c2 [speed]] | event <byte> | toggle | refresh`. Verified on the v2: MCU version `v1.1.0-20250909` CRC `b96c/b96c`, boot/WAN/Wi-Fi events, priority/mutex/expiry, button toggle and night mode.
 
 ## Stock configuration data (`etc/partition_config/`)
 - `profile`, `default-config`, `ap-def-config`, `re-def-config` are AES-256-CBC + zlib. Key and IV are plain text in `usr/lib/lua/luci/model/crypto.lua`. Decrypt: `openssl aes-256-cbc -d -K <key> -iv <iv> -in profile | openssl zlib -d` (or Python `zlib.decompress`). Result is XML.
